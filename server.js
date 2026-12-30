@@ -1,17 +1,21 @@
 "use strict";
-// RustBlok survival server: keeps who is on the island, their health and score, and passes movement and shots between players.
+// RustBlok PvP server: keeps who is in the arena, their health and score, and passes movement and shots between players.
 const http = require("http");
 const { WebSocketServer } = require("ws");
 
-const MAX_PLAYERS = 16, MAX_HP = 100, RESPAWN_MS = 3000, PROTECT_MS = 3000;
+// one file for both services: the survival one (…-1) takes 20 and keeps the world
+const SURVIVAL = /-1\./.test(process.env.RENDER_EXTERNAL_HOSTNAME || "") || !!process.env.SURVIVAL;
+const world = new Map();
+const MAX_PLAYERS = SURVIVAL ? 20 : 8, MAX_HP = 100, RESPAWN_MS = 3000, PROTECT_MS = 3000;
 const players = new Map(); // socket -> player
 let nextId = 1;
 
 const web = http.createServer((req, res) => {
-  res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
-  res.end(`RustBlok survival: ${players.size}/${MAX_PLAYERS}`);
+  res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "access-control-allow-origin": "*" });
+  if (req.url === "/status") return res.end(JSON.stringify({ n: players.size, max: MAX_PLAYERS }));
+  res.end(`RustBlok server: ${players.size}/${MAX_PLAYERS}`);
 });
-const wss = new WebSocketServer({ server: web, maxPayload: 2048 });
+const wss = new WebSocketServer({ server: web, maxPayload: 1 << 20 });
 
 const num = (v, limit = 100000) => Number.isFinite(v) && Math.abs(v) <= limit ? v : 0;
 const point = a => Array.isArray(a) ? [num(a[0]), num(a[1]), num(a[2])] : [0, 0, 0];
@@ -35,9 +39,19 @@ wss.on("connection", ws => {
       const name = String(m.name || "").replace(/[<>]/g, "").trim().slice(0, 16) || "Игрок " + id;
       players.set(ws, { id, name, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, c: 0, w: "", hp: MAX_HP, k: 0, d: 0, safe: Date.now() + PROTECT_MS });
       send(ws, { t: "welcome", id });
+      if (SURVIVAL) send(ws, { t: "world", w: Object.fromEntries(world) });
       return;
     }
     if (!me) return;
+
+    if (m.t === "w" && SURVIVAL && m.set && typeof m.set === "object") {
+      for (const [k, v] of Object.entries(m.set)) {
+        if (v === null && /^[pcd]:/.test(k)) world.delete(k);
+        else if (world.size < 20000 || world.has(k)) world.set(k, v);
+      }
+      all({ t: "w", set: m.set }, ws);
+      return;
+    }
 
     if (m.t === "s") { // own position, several times a second
       me.x = num(m.x); me.y = num(m.y); me.z = num(m.z);
@@ -91,4 +105,4 @@ setInterval(() => {
 }, 30000);
 
 const PORT = process.env.PORT || 10000;
-web.listen(PORT, "0.0.0.0", () => console.log("RustBlok survival on port " + PORT));
+web.listen(PORT, "0.0.0.0", () => console.log("RustBlok server on port " + PORT));
